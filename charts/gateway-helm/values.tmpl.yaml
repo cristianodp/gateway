@@ -176,6 +176,13 @@ config:
       controllerName: gateway.envoyproxy.io/gatewayclass-controller
     provider:
       type: Kubernetes
+      # Restrict the namespaces Secrets are watched in, to avoid cluster-wide Secret access.
+      # The chart then grants access to Secrets only in the listed namespaces and the Envoy
+      # Gateway namespace.
+      # kubernetes:
+      #   watch:
+      #     secretNamespaces:
+      #     - gateways
     logging:
       level:
         default: info

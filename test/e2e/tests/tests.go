@@ -15,4 +15,6 @@ var (
 	MergeGatewaysTests []suite.ConformanceTest
 	MultipleGCTests    map[string][]suite.ConformanceTest
 	RemoteInfraTests   []suite.ConformanceTest
+	// SecretNamespacesTests run against Envoy Gateway deployed with watch.secretNamespaces.
+	SecretNamespacesTests []suite.ConformanceTest
 )

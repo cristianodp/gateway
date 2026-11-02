@@ -490,6 +490,7 @@ type KubernetesWatchMode struct {
 	// KubernetesWatchModeTypeNamespaceSelector are currently supported
 	// By default, when this field is unset or empty, Envoy Gateway will watch for input namespaced resources
 	// from all namespaces.
+	// Type may only be left empty when SecretNamespaces is set.
 	Type KubernetesWatchModeType `json:"type,omitempty"`
 
 	// Namespaces holds the list of namespaces that Envoy Gateway will watch for namespaced scoped
@@ -506,6 +507,18 @@ type KubernetesWatchMode struct {
 	// own managed infrastructure resources.
 	// Precisely one of Namespaces and NamespaceSelector must be set.
 	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
+
+	// SecretNamespaces restricts the namespaces from which Envoy Gateway watches Secrets,
+	// independent of Type, so Envoy Gateway does not need cluster-wide access to Secrets.
+	// The namespace where Envoy Gateway runs is always included.
+	// When Type is Namespaces, the listed namespaces must be a subset of Namespaces.
+	// References to Secrets in a namespace that is not listed are treated as not found.
+	//
+	// +optional
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=set
+	SecretNamespaces []string `json:"secretNamespaces,omitempty"`
 }
 
 const (

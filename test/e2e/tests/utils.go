@@ -1037,6 +1037,10 @@ func IsRemoteInfraMode() bool {
 	return DeployProfile == "remote-infra-mode"
 }
 
+func IsSecretNamespacesMode() bool {
+	return DeployProfile == "secret-namespaces"
+}
+
 func UseStandardChannel() bool {
 	return os.Getenv("E2E_GATEWAY_API_CHANNEL") == "standard"
 }

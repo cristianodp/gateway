@@ -198,10 +198,10 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 
 	// Limit the cache to only Envoy proxy Pods to reduce memory and sync churn.
 	// ProxyTopologyInjector is the only component that interacts with Pods.
-	mgrOpts.Cache.ByObject[&corev1.Pod{}] = cache.ByObject{
+	setByObject(mgrOpts.Cache.ByObject, &corev1.Pod{}, cache.ByObject{
 		UnsafeDisableDeepCopy: new(true),
 		Label:                 labels.SelectorFromSet(proxy.EnvoyAppLabel()),
-	}
+	})
 
 	namesReq, err := labels.NewRequirement("app.kubernetes.io/name", selection.In,
 		[]string{"envoy", "envoy-ratelimit"})
@@ -217,63 +217,63 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 		// Keep ServiceAccount/Deployment unfiltered because the Envoy Gateway controller service account and deployment
 		// are needed to watch for changes, and EG controller's labels can be customized by users while installation
 		// and may not be present in the cache.
-		mgrOpts.Cache.ByObject[&corev1.ServiceAccount{}] = cache.ByObject{
+		setByObject(mgrOpts.Cache.ByObject, &corev1.ServiceAccount{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
-		}
-		mgrOpts.Cache.ByObject[&appsv1.Deployment{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &appsv1.Deployment{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
-		}
+		})
 		// Filtering these envoy proxy and ratelimit infra resources by labels to reduce the cache size and memory usage.
-		mgrOpts.Cache.ByObject[&appsv1.DaemonSet{}] = cache.ByObject{
+		setByObject(mgrOpts.Cache.ByObject, &appsv1.DaemonSet{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Label:                 managedSelector,
-		}
-		mgrOpts.Cache.ByObject[&autoscalingv2.HorizontalPodAutoscaler{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &autoscalingv2.HorizontalPodAutoscaler{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Label:                 managedSelector,
-		}
-		mgrOpts.Cache.ByObject[&policyv1.PodDisruptionBudget{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &policyv1.PodDisruptionBudget{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Label:                 managedSelector,
-		}
+		})
 	} else {
 		// Keep ServiceAccount/Deployment unfiltered because the Envoy Gateway controller service account and deployment
 		// are needed to watch for changes, and EG controller's labels can be customized by users while installation
 		// and may not be present in the cache.
-		mgrOpts.Cache.ByObject[&corev1.ServiceAccount{}] = cache.ByObject{
+		setByObject(mgrOpts.Cache.ByObject, &corev1.ServiceAccount{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Namespaces: map[string]cache.Config{
 				svrCfg.ControllerNamespace: {},
 			},
-		}
-		mgrOpts.Cache.ByObject[&appsv1.Deployment{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &appsv1.Deployment{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Namespaces: map[string]cache.Config{
 				svrCfg.ControllerNamespace: {},
 			},
-		}
+		})
 		// Filtering these envoy proxy and ratelimit infra resources by labels to reduce the cache size and memory usage.
-		mgrOpts.Cache.ByObject[&appsv1.DaemonSet{}] = cache.ByObject{
+		setByObject(mgrOpts.Cache.ByObject, &appsv1.DaemonSet{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Label:                 managedSelector,
 			Namespaces: map[string]cache.Config{
 				svrCfg.ControllerNamespace: {},
 			},
-		}
-		mgrOpts.Cache.ByObject[&autoscalingv2.HorizontalPodAutoscaler{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &autoscalingv2.HorizontalPodAutoscaler{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Label:                 managedSelector,
 			Namespaces: map[string]cache.Config{
 				svrCfg.ControllerNamespace: {},
 			},
-		}
-		mgrOpts.Cache.ByObject[&policyv1.PodDisruptionBudget{}] = cache.ByObject{
+		})
+		setByObject(mgrOpts.Cache.ByObject, &policyv1.PodDisruptionBudget{}, cache.ByObject{
 			UnsafeDisableDeepCopy: new(true),
 			Label:                 managedSelector,
 			Namespaces: map[string]cache.Config{
 				svrCfg.ControllerNamespace: {},
 			},
-		}
+		})
 	}
 
 	mgrOpts.Cache.DefaultTransform = cache.TransformStripManagedFields()
@@ -355,6 +355,9 @@ func newProvider(ctx context.Context, restCfg *rest.Config, svrCfg *ec.Server,
 			})
 		}
 	}
+	// The Secret namespace restriction narrows the cache scope configured above, so it must be applied last.
+	applySecretNamespaces(mgrOpts.Cache.ByObject, svrCfg.EnvoyGateway.WatchSecretNamespaces(), svrCfg.ControllerNamespace)
+
 	if kubernetesInfrastructureConfigParams.TopologyInjector == nil || !ptr.Deref(kubernetesInfrastructureConfigParams.TopologyInjector.Disable, false) {
 		mgrOpts.WebhookServer = webhook.NewServer(webhook.Options{
 			CertDir:  webhookTLSCertDir,

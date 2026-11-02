@@ -347,6 +347,29 @@ run-e2e-remote-infra:
 	@$(LOG_TARGET)
 	cd test && KUBE_DEPLOY_PROFILE=$(KUBE_DEPLOY_PROFILE) go test $(E2E_TEST_ARGS) ./e2e/remote_infra $(E2E_TEST_SUITE_ARGS) --gateway-class=remote-infra --cleanup-base-resources=$(E2E_CLEANUP)
 
+.PHONY: e2e-secret-namespaces
+e2e-secret-namespaces: KUBE_DEPLOY_PROFILE = secret-namespaces
+e2e-secret-namespaces: create-cluster kube-install-image kube-install-examples-image \
+	e2e-secret-namespaces-pre-deploy kube-deploy e2e-secret-namespaces-prepare setup-mac-net-connect run-e2e-secret-namespaces delete-cluster ## Create a kind cluster, deploy EG with Secrets restricted via watch.secretNamespaces, and run the secret-namespaces e2e tests.
+
+.PHONY: e2e-secret-namespaces-pre-deploy
+e2e-secret-namespaces-pre-deploy:
+	@$(LOG_TARGET)
+	# The chart creates Secret Roles in the namespaces listed in watch.secretNamespaces, so they must exist first.
+	kubectl create namespace gateway-conformance-infra --dry-run=client -o yaml | kubectl apply -f -
+
+.PHONY: e2e-secret-namespaces-prepare
+e2e-secret-namespaces-prepare: prepare-ip-family
+	@$(LOG_TARGET)
+	kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available
+	kubectl apply -f $(ROOT_DIR)/test/config/gatewayclass.yaml
+
+.PHONY: run-e2e-secret-namespaces
+run-e2e-secret-namespaces: KUBE_DEPLOY_PROFILE = secret-namespaces
+run-e2e-secret-namespaces:
+	@$(LOG_TARGET)
+	cd test && KUBE_DEPLOY_PROFILE=$(KUBE_DEPLOY_PROFILE) go test $(E2E_TEST_ARGS) ./e2e/secret_namespaces $(E2E_TEST_SUITE_ARGS) --gateway-class=envoy-gateway --cleanup-base-resources=$(E2E_CLEANUP)
+
 .PHONY: run-resilience
 run-resilience: ## Run resilience tests
 	@$(LOG_TARGET)

@@ -196,6 +196,11 @@ func newGatewayAPIController(ctx context.Context, mgr manager.Manager, cfg *conf
 		gatewayNamespaceMode: cfg.EnvoyGateway.GatewayNamespaceMode(),
 	}
 
+	// Treat Secrets outside the watched Secret namespaces as not found, before the
+	// namespace selector filtering below so both restrictions apply.
+	r.client = newSecretScopedClient(r.client, cfg.Logger.Logger,
+		cfg.EnvoyGateway.WatchSecretNamespaces(), cfg.ControllerNamespace)
+
 	if byNamespaceSelectorEnabled(cfg.EnvoyGateway) {
 		r.namespaceLabel = cfg.EnvoyGateway.Provider.GetKubernetesConfiguration().Watch.NamespaceSelector
 		// Always allow controller-namespace infrastructure resources to bypass

@@ -92,3 +92,38 @@ subjects:
   name: 'envoy-gateway'
   namespace: {{ include "eg.namespace" . }}
 {{ end }}
+{{ range $ns := include "eg.watch.secretNamespaces" . | fromYamlArray }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "eg.fullname" $ }}-envoy-gateway-secret-namespaces-role
+  namespace: {{ $ns | quote }}
+  labels:
+  {{- include "eg.labels" $ | nindent 4 }}
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "eg.fullname" $ }}-envoy-gateway-secret-namespaces-rolebinding
+  namespace: {{ $ns | quote }}
+  labels:
+  {{- include "eg.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "eg.fullname" $ }}-envoy-gateway-secret-namespaces-role
+subjects:
+- kind: ServiceAccount
+  name: 'envoy-gateway'
+  namespace: {{ include "eg.namespace" $ }}
+{{ end }}

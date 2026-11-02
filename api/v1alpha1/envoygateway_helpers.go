@@ -125,6 +125,20 @@ func (e *EnvoyGateway) WatchesNamespaces() bool {
 		len(cfg.Watch.Namespaces) > 0
 }
 
+// WatchSecretNamespaces returns the namespaces Secrets are watched in, or nil when Secrets
+// are watched in the same namespaces as all other resources.
+func (e *EnvoyGateway) WatchSecretNamespaces() []string {
+	if e.Provider == nil || !e.Provider.IsRunningOnKubernetes() {
+		return nil
+	}
+
+	cfg := e.Provider.GetKubernetesConfiguration()
+	if cfg.Watch == nil || len(cfg.Watch.SecretNamespaces) == 0 {
+		return nil
+	}
+	return cfg.Watch.SecretNamespaces
+}
+
 // GatewayNamespaceMode returns true if controller uses gateway namespace mode for infra deployments.
 func (e *EnvoyGateway) GatewayNamespaceMode() bool {
 	return e.Provider != nil &&

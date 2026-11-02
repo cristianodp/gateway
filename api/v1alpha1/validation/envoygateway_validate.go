@@ -12,6 +12,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
@@ -88,32 +90,24 @@ func WarnEnvoyGateway(eg *egv1a1.EnvoyGateway) []string {
 }
 
 func validateEnvoyGatewayKubernetesProvider(provider *egv1a1.EnvoyGatewayKubernetesProvider) error {
-	if provider == nil || provider.Watch == nil {
+	if provider == nil {
 		return nil
 	}
-
-	watch := provider.Watch
-	switch watch.Type {
-	case egv1a1.KubernetesWatchModeTypeNamespaces:
-		if len(watch.Namespaces) == 0 {
-			return fmt.Errorf("namespaces should be specified when envoy gateway watch mode is 'Namespaces'")
-		}
-	case egv1a1.KubernetesWatchModeTypeNamespaceSelector:
-		if watch.NamespaceSelector == nil {
-			return fmt.Errorf("namespaceSelector should be specified when envoy gateway watch mode is 'NamespaceSelector'")
-		}
-	default:
-		return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
-	}
-	return nil
+	return validateKubernetesWatchMode(provider.Watch)
 }
 
 func validateEnvoyGatewayKubernetesProviderCustom(provider *egv1a1.EnvoyGatewayKubernetesCustomProvider) error {
-	if provider == nil || provider.Watch == nil {
+	if provider == nil {
+		return nil
+	}
+	return validateKubernetesWatchMode(provider.Watch)
+}
+
+func validateKubernetesWatchMode(watch *egv1a1.KubernetesWatchMode) error {
+	if watch == nil {
 		return nil
 	}
 
-	watch := provider.Watch
 	switch watch.Type {
 	case egv1a1.KubernetesWatchModeTypeNamespaces:
 		if len(watch.Namespaces) == 0 {
@@ -123,8 +117,31 @@ func validateEnvoyGatewayKubernetesProviderCustom(provider *egv1a1.EnvoyGatewayK
 		if watch.NamespaceSelector == nil {
 			return fmt.Errorf("namespaceSelector should be specified when envoy gateway watch mode is 'NamespaceSelector'")
 		}
+	case "":
+		if len(watch.Namespaces) > 0 || watch.NamespaceSelector != nil || len(watch.SecretNamespaces) == 0 {
+			return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
+		}
 	default:
 		return fmt.Errorf("envoy gateway watch mode invalid, should be 'Namespaces' or 'NamespaceSelector'")
+	}
+
+	return validateKubernetesWatchSecretNamespaces(watch)
+}
+
+func validateKubernetesWatchSecretNamespaces(watch *egv1a1.KubernetesWatchMode) error {
+	watched := sets.New(watch.Namespaces...)
+	seen := sets.New[string]()
+	for _, ns := range watch.SecretNamespaces {
+		if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+			return fmt.Errorf("secretNamespaces namespace %q is invalid: %s", ns, strings.Join(errs, ", "))
+		}
+		if seen.Has(ns) {
+			return fmt.Errorf("secretNamespaces namespace %q is specified more than once", ns)
+		}
+		seen.Insert(ns)
+		if watch.Type == egv1a1.KubernetesWatchModeTypeNamespaces && !watched.Has(ns) {
+			return fmt.Errorf("secretNamespaces namespace %q must be one of the watched namespaces", ns)
+		}
 	}
 	return nil
 }

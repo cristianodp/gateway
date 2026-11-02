@@ -1080,6 +1080,118 @@ func TestValidateEnvoyGateway(t *testing.T) {
 	}
 }
 
+func TestValidateKubernetesWatchMode(t *testing.T) {
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{"foo": ""}}
+
+	testCases := []struct {
+		name      string
+		watch     *egv1a1.KubernetesWatchMode
+		expectErr string
+	}{
+		{
+			name:  "nil watch",
+			watch: nil,
+		},
+		{
+			name: "empty type with secretNamespaces",
+			watch: &egv1a1.KubernetesWatchMode{
+				SecretNamespaces: []string{"gateways"},
+			},
+		},
+		{
+			name:      "empty type without secretNamespaces",
+			watch:     &egv1a1.KubernetesWatchMode{},
+			expectErr: "envoy gateway watch mode invalid",
+		},
+		{
+			name: "empty type with namespaces",
+			watch: &egv1a1.KubernetesWatchMode{
+				Namespaces:       []string{"foo"},
+				SecretNamespaces: []string{"foo"},
+			},
+			expectErr: "envoy gateway watch mode invalid",
+		},
+		{
+			name: "duplicate namespace",
+			watch: &egv1a1.KubernetesWatchMode{
+				SecretNamespaces: []string{"a", "a"},
+			},
+			expectErr: `secretNamespaces namespace "a" is specified more than once`,
+		},
+		{
+			name: "invalid namespace name",
+			watch: &egv1a1.KubernetesWatchMode{
+				SecretNamespaces: []string{"Not_Valid"},
+			},
+			expectErr: `secretNamespaces namespace "Not_Valid" is invalid`,
+		},
+		{
+			name: "namespaces mode with subset",
+			watch: &egv1a1.KubernetesWatchMode{
+				Type:             egv1a1.KubernetesWatchModeTypeNamespaces,
+				Namespaces:       []string{"a", "b"},
+				SecretNamespaces: []string{"a"},
+			},
+		},
+		{
+			name: "namespaces mode with namespace not watched",
+			watch: &egv1a1.KubernetesWatchMode{
+				Type:             egv1a1.KubernetesWatchModeTypeNamespaces,
+				Namespaces:       []string{"a", "b"},
+				SecretNamespaces: []string{"a", "c"},
+			},
+			expectErr: `secretNamespaces namespace "c" must be one of the watched namespaces`,
+		},
+		{
+			name: "namespaceSelector mode with secretNamespaces",
+			watch: &egv1a1.KubernetesWatchMode{
+				Type:              egv1a1.KubernetesWatchModeTypeNamespaceSelector,
+				NamespaceSelector: selector,
+				SecretNamespaces:  []string{"c"},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateKubernetesWatchMode(tc.watch)
+			if tc.expectErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.expectErr)
+			}
+		})
+	}
+}
+
+func TestValidateEnvoyGatewayCustomProviderSecretNamespaces(t *testing.T) {
+	eg := &egv1a1.EnvoyGateway{
+		EnvoyGatewaySpec: egv1a1.EnvoyGatewaySpec{
+			Gateway: egv1a1.DefaultGateway(),
+			Provider: &egv1a1.EnvoyGatewayProvider{
+				Type: egv1a1.ProviderTypeCustom,
+				Custom: &egv1a1.EnvoyGatewayCustomProvider{
+					Resource: egv1a1.EnvoyGatewayResourceProvider{
+						Type: egv1a1.ResourceProviderTypeKubernetes,
+						Kubernetes: &egv1a1.EnvoyGatewayKubernetesCustomProvider{
+							EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
+								Watch: &egv1a1.KubernetesWatchMode{
+									SecretNamespaces: []string{"gateways"},
+								},
+							},
+						},
+					},
+					Infrastructure: &egv1a1.EnvoyGatewayInfrastructureProvider{
+						Type: egv1a1.InfrastructureProviderTypeHost,
+						Host: &egv1a1.EnvoyGatewayHostInfrastructureProvider{},
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, ValidateEnvoyGateway(eg))
+}
+
 func TestEnvoyGateway(t *testing.T) {
 	envoyGateway := egv1a1.DefaultEnvoyGateway()
 	assert.NotNil(t, envoyGateway.Provider)

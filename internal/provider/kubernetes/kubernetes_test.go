@@ -18,9 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -28,6 +33,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwapiv1a2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
+	gwapiv1b1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"github.com/envoyproxy/gateway/internal/envoygateway/config"
@@ -1301,6 +1307,256 @@ func TestNamespacedProvider(t *testing.T) {
 	gatewayList := &gwapiv1.GatewayList{}
 	require.NoError(t, cli.List(ctx, gatewayList))
 	require.Len(t, gatewayList.Items, 2)
+}
+
+func TestSecretNamespacesProvider(t *testing.T) {
+	// Setup the test environment.
+	testEnv, cliCfg, err := startEnv()
+	require.NoError(t, err)
+
+	// Setup and start the kube provider.
+	svr, err := config.New(os.Stdout, os.Stderr)
+	require.NoError(t, err)
+	// config to watch Secrets only in gw-ns, all other resources in all namespaces
+	svr.EnvoyGateway.Provider.Kubernetes = &egv1a1.EnvoyGatewayKubernetesProvider{
+		EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
+			Watch: &egv1a1.KubernetesWatchMode{
+				SecretNamespaces: []string{"gw-ns"},
+			},
+			LeaderElection: egv1a1.DefaultLeaderElection(),
+			Client:         egv1a1.DefaultKubernetesClient(),
+		},
+		EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+			// Disable webhook server for provider test to avoid non-existent cert errors
+			TopologyInjector: &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)},
+		},
+	}
+
+	resources, provider, err := newProviderWithMetricsServerDisabled(t, cliCfg, svr)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		require.NoError(t, provider.Start(ctx))
+	}()
+	// Stop the kube provider.
+	t.Cleanup(func() {
+		cancel()
+		_ = testEnv.Stop()
+	})
+
+	cli := provider.manager.GetClient()
+	for _, name := range []string{config.DefaultNamespace, "gw-ns", "app-ns", "other-ns"} {
+		require.NoError(t, cli.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+	}
+
+	gcName := "gc-secret-ns"
+	gc := test.GetGatewayClass(gcName, egv1a1.GatewayControllerName, nil)
+	require.NoError(t, cli.Create(ctx, gc))
+	requireGatewayClassAccepted(t, cli, gc)
+
+	// Secrets in the restricted namespace, the controller namespace and a non-watched namespace.
+	inScopeSecret := test.GetSecret(types.NamespacedName{Namespace: "gw-ns", Name: "tls"})
+	require.NoError(t, cli.Create(ctx, inScopeSecret))
+	hmacSecret := test.GetSecret(types.NamespacedName{Namespace: config.DefaultNamespace, Name: oidcHMACSecretName})
+	require.NoError(t, cli.Create(ctx, hmacSecret))
+	outOfScopeSecret := test.GetSecret(types.NamespacedName{Namespace: "other-ns", Name: "tls-other"})
+	require.NoError(t, cli.Create(ctx, outOfScopeSecret))
+
+	// Allow the Gateway in gw-ns to reference Secrets in other-ns.
+	require.NoError(t, cli.Create(ctx, &gwapiv1b1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "other-ns", Name: "allow-gw-ns"},
+		Spec: gwapiv1b1.ReferenceGrantSpec{
+			From: []gwapiv1b1.ReferenceGrantFrom{{Group: gwapiv1.GroupName, Kind: resource.KindGateway, Namespace: "gw-ns"}},
+			To:   []gwapiv1b1.ReferenceGrantTo{{Group: "", Kind: resource.KindSecret}},
+		},
+	}))
+
+	inScopeGateway := test.GetSecureGateway(types.NamespacedName{Namespace: "gw-ns", Name: "gw-in"}, gcName,
+		test.GroupKindNamespacedName{Kind: resource.KindSecret, Namespace: "gw-ns", Name: "tls"})
+	inScopeGateway.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+	inScopeGateway.Spec.Listeners[0].AllowedRoutes = &gwapiv1.AllowedRoutes{
+		Namespaces: &gwapiv1.RouteNamespaces{From: new(gwapiv1.NamespacesFromAll)},
+	}
+	require.NoError(t, cli.Create(ctx, inScopeGateway))
+	outOfScopeGateway := test.GetSecureGateway(types.NamespacedName{Namespace: "gw-ns", Name: "gw-out"}, gcName,
+		test.GroupKindNamespacedName{Kind: resource.KindSecret, Namespace: "other-ns", Name: "tls-other"})
+	outOfScopeGateway.Spec.Listeners[0].Protocol = gwapiv1.HTTPSProtocolType
+	require.NoError(t, cli.Create(ctx, outOfScopeGateway))
+
+	// HTTPRoutes and Services in other namespaces are still watched.
+	svc := test.GetService(types.NamespacedName{Namespace: "app-ns", Name: "app"}, nil, map[string]int32{"http": 80})
+	require.NoError(t, cli.Create(ctx, svc))
+	route := test.GetHTTPRoute(types.NamespacedName{Namespace: "app-ns", Name: "app"}, inScopeGateway.Name,
+		test.GetServiceBackendRef(types.NamespacedName{Name: svc.Name}, 80), "")
+	route.Spec.ParentRefs[0].Namespace = new(gwapiv1.Namespace("gw-ns"))
+	require.NoError(t, cli.Create(ctx, route))
+
+	requireResourceReady(t, resources, gc.Name, func(r *resource.Resources) bool {
+		if len(r.Gateways) != 2 || len(r.HTTPRoutes) != 1 {
+			return false
+		}
+		secrets := sets.New[string]()
+		for _, s := range r.Secrets {
+			secrets.Insert(utils.NamespacedName(s).String())
+		}
+		return secrets.Has("gw-ns/tls") &&
+			secrets.Has(config.DefaultNamespace+"/"+oidcHMACSecretName) &&
+			!secrets.Has("other-ns/tls-other")
+	})
+
+	// The Secret informer is scoped: the cache does not serve the non-watched namespace.
+	require.Error(t, provider.manager.GetCache().List(ctx, &corev1.SecretList{}, client.InNamespace("other-ns")))
+	secrets := &corev1.SecretList{}
+	require.NoError(t, provider.manager.GetCache().List(ctx, secrets))
+	for _, s := range secrets.Items {
+		require.NotEqual(t, "other-ns", s.Namespace)
+	}
+}
+
+// TestSecretNamespacesWithoutClusterSecretAccess reproduces the "Failed to watch *v1.Secret" error
+// raised when Envoy Gateway's RBAC only grants Secret access in specific namespaces, and verifies that
+// watch.secretNamespaces avoids it by scoping the Secret informer to those namespaces.
+func TestSecretNamespacesWithoutClusterSecretAccess(t *testing.T) {
+	// Setup the test environment.
+	testEnv, adminCfg, err := startEnv()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = testEnv.Stop()
+	})
+
+	ctx := t.Context()
+	admin, err := client.New(adminCfg, client.Options{})
+	require.NoError(t, err)
+	for _, name := range []string{config.DefaultNamespace, "gw-ns", "other-ns"} {
+		require.NoError(t, admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+	}
+	require.NoError(t, admin.Create(ctx, test.GetSecret(types.NamespacedName{Namespace: "gw-ns", Name: "tls"})))
+
+	// Grant the Envoy Gateway service account Secret access only in gw-ns and the controller namespace,
+	// as the gateway-helm chart does when watch.secretNamespaces is set.
+	for _, ns := range []string{config.DefaultNamespace, "gw-ns"} {
+		require.NoError(t, admin.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "secrets-read"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{""},
+				Resources: []string{"secrets"},
+				Verbs:     []string{"get", "list", "watch"},
+			}},
+		}))
+		require.NoError(t, admin.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "secrets-read"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "secrets-read"},
+			Subjects: []rbacv1.Subject{{
+				Kind:      rbacv1.ServiceAccountKind,
+				Namespace: config.DefaultNamespace,
+				Name:      config.EnvoyGatewayServiceAccountName,
+			}},
+		}))
+	}
+	egUser, err := testEnv.AddUser(envtest.User{
+		Name: "system:serviceaccount:" + config.DefaultNamespace + ":" + config.EnvoyGatewayServiceAccountName,
+	}, nil)
+	require.NoError(t, err)
+
+	// Precondition: Secrets can be listed in gw-ns but not at the cluster scope.
+	egCli, err := client.New(egUser.Config(), client.Options{})
+	require.NoError(t, err)
+	require.NoError(t, egCli.List(ctx, &corev1.SecretList{}, client.InNamespace("gw-ns")))
+	err = egCli.List(ctx, &corev1.SecretList{})
+	require.True(t, kerrors.IsForbidden(err), "expected cluster-wide Secret list to be forbidden, got %v", err)
+
+	testCases := []struct {
+		name             string
+		secretNamespaces []string
+		wantSynced       bool
+	}{
+		{
+			name:       "without secretNamespaces the cluster-wide Secret watch is forbidden",
+			wantSynced: false,
+		},
+		{
+			name:             "with secretNamespaces the Secret watch is scoped to permitted namespaces",
+			secretNamespaces: []string{"gw-ns"},
+			wantSynced:       true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			svr, err := config.New(os.Stdout, os.Stderr)
+			require.NoError(t, err)
+			svr.EnvoyGateway.Provider.Kubernetes = &egv1a1.EnvoyGatewayKubernetesProvider{
+				EnvoyGatewayKubernetesConfiguration: egv1a1.EnvoyGatewayKubernetesConfiguration{
+					LeaderElection: egv1a1.DefaultLeaderElection(),
+					Client:         egv1a1.DefaultKubernetesClient(),
+				},
+				EnvoyGatewayKubernetesInfrastructureConfiguration: egv1a1.EnvoyGatewayKubernetesInfrastructureConfiguration{
+					// Disable webhook server for provider test to avoid non-existent cert errors
+					TopologyInjector: &egv1a1.EnvoyGatewayTopologyInjector{Disable: new(true)},
+				},
+			}
+			if tc.secretNamespaces != nil {
+				svr.EnvoyGateway.Provider.Kubernetes.Watch = &egv1a1.KubernetesWatchMode{
+					SecretNamespaces: tc.secretNamespaces,
+				}
+			}
+
+			_, provider, err := newProviderWithMetricsServerDisabled(t, rest.CopyConfig(egUser.Config()), svr)
+			require.NoError(t, err)
+
+			// Only start the cache, so the test exercises the Secret informer without running the
+			// controllers. The informer is requested before the cache starts so a watch error handler
+			// can still be registered on it.
+			cacheCtx, cancel := context.WithCancel(ctx)
+			t.Cleanup(cancel)
+			providerCache := provider.manager.GetCache()
+			informer, err := providerCache.GetInformer(cacheCtx, &corev1.Secret{}, cache.BlockUntilSynced(false))
+			require.NoError(t, err)
+			watchErrs := make(chan error, 1)
+			sii, ok := informer.(toolscache.SharedIndexInformer)
+			// The cluster-wide Secret informer is a plain SharedIndexInformer; the scoped one spans
+			// several namespaces and is not.
+			require.Equal(t, !tc.wantSynced, ok)
+			if ok {
+				require.NoError(t, sii.SetWatchErrorHandler(func(_ *toolscache.Reflector, err error) {
+					select {
+					case watchErrs <- err:
+					default:
+					}
+				}))
+			}
+			cacheStopped := make(chan struct{})
+			go func() {
+				defer close(cacheStopped)
+				_ = providerCache.Start(cacheCtx)
+			}()
+			// Wait for the informers to stop, so they don't race with the next newProvider call,
+			// which replaces the global klog logger.
+			t.Cleanup(func() {
+				cancel()
+				<-cacheStopped
+			})
+
+			if !tc.wantSynced {
+				// This is the "Failed to watch *v1.Secret" error: the cluster-scoped list is forbidden,
+				// and the reflector keeps retrying it, so the informer never syncs.
+				select {
+				case err := <-watchErrs:
+					require.True(t, kerrors.IsForbidden(err), "expected forbidden watch error, got %v", err)
+					require.ErrorContains(t, err, "at the cluster scope")
+				case <-time.After(defaultWait):
+					require.Fail(t, "timed out waiting for the Secret watch error")
+				}
+				require.False(t, informer.HasSynced())
+				return
+			}
+
+			require.Eventually(t, informer.HasSynced, defaultWait, defaultTick)
+			require.Empty(t, watchErrs)
+			secrets := &corev1.SecretList{}
+			require.NoError(t, providerCache.List(ctx, secrets, client.InNamespace("gw-ns")))
+			require.Len(t, secrets.Items, 1)
+		})
+	}
 }
 
 func TestNamespaceSelectorProvider(t *testing.T) {

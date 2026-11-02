@@ -57,6 +57,67 @@ and **creates** managed data plane resources such as EnvoyProxy `Deployment` in 
 * Envoy Gateway also supports [Namespaced deployment mode][], you can watch resources in the specific namespaces by assigning
 `EnvoyGateway.provider.kubernetes.watch.namespaces` or `EnvoyGateway.provider.kubernetes.watch.namespaceSelector` and **creates** managed data plane resources in the **namespace where Envoy Gateway is running**.
   The namespace where Envoy Gateway is running is always included so Envoy Gateway can reconcile its own managed infrastructure resources.
+* Envoy Gateway can also [restrict the namespaces Secrets are watched in](#restricting-the-namespaces-secrets-are-watched-in)
+by assigning `EnvoyGateway.provider.kubernetes.watch.secretNamespaces`, for example to watch Routes in all namespaces
+while reading Secrets only from the namespace that holds the Gateways and their TLS certificates.
+
+#### Restricting the namespaces Secrets are watched in
+
+When Envoy Gateway runs as an edge proxy, it is often undesirable to grant it cluster-wide read access to Secrets.
+`watch.secretNamespaces` restricts the namespaces from which Envoy Gateway watches Secrets, independently of the watch
+mode used for all other resources.
+
+The following configuration watches every resource in all namespaces, except Secrets, which are only watched in the
+`gateways` namespace:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyGateway
+provider:
+  type: Kubernetes
+  kubernetes:
+    watch:
+      secretNamespaces:
+      - gateways
+```
+
+With Helm, set the same configuration through the chart values:
+
+```yaml
+config:
+  envoyGateway:
+    provider:
+      kubernetes:
+        watch:
+          secretNamespaces:
+          - gateways
+```
+
+The gateway-helm chart removes Secrets from the Envoy Gateway ClusterRole (or from the per-namespace Roles when
+`watch.type` is `Namespaces`) and instead grants access to them through a
+`<release>-envoy-gateway-secret-namespaces-role` Role and RoleBinding in each listed namespace and in the Envoy Gateway
+namespace. As with `watch.namespaces`, the listed namespaces must exist before installing the chart. You can verify the
+result with:
+
+```shell
+kubectl auth can-i list secrets -A --as=system:serviceaccount:envoy-gateway-system:envoy-gateway   # no
+kubectl auth can-i list secrets -n gateways --as=system:serviceaccount:envoy-gateway-system:envoy-gateway   # yes
+```
+
+The restriction has the following semantics:
+
+* It only narrows the namespaces Secrets are watched in, it never widens them. When `watch.type` is `Namespaces`, the
+  listed namespaces must be a subset of `watch.namespaces`. When `watch.type` is `NamespaceSelector`, a Secret is only
+  watched if its namespace is listed and also matches the selector.
+* `watch.type` can be left unset when only `secretNamespaces` is configured, in which case all other resources are
+  watched in all namespaces.
+* The namespace where Envoy Gateway is running is always included, so Envoy Gateway can read its own Secrets, such as
+  the OIDC HMAC Secret and the Envoy TLS Secret.
+* References to Secrets in a namespace that is not watched are treated as not found. For example, a Gateway listener
+  referencing a TLS Secret in such a namespace gets the `ResolvedRefs=False` condition, while Envoy Gateway keeps
+  reconciling all other resources. The reason is `InvalidCertificateRef` when the Secret is in the Gateway's own
+  namespace, and `RefNotPermitted` for a cross-namespace reference, as for any cross-namespace Secret that is not
+  found.
 
 ### Multi-tenancy
 

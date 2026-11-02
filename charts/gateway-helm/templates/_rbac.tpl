@@ -15,6 +15,17 @@ All namespaced resources for Envoy Gateway RBAC.
 {{- end }}
 
 {{/*
+Namespaces Secrets are watched in when watch.secretNamespaces is set, including the Envoy Gateway
+namespace, rendered as a YAML list. Renders nothing when Secrets are not restricted.
+*/}}
+{{- define "eg.watch.secretNamespaces" -}}
+{{- $kube := .Values.config.envoyGateway.provider.kubernetes }}
+{{- if and $kube $kube.watch $kube.watch.secretNamespaces }}
+{{- append $kube.watch.secretNamespaces (include "eg.namespace" .) | uniq | toYaml }}
+{{- end }}
+{{- end }}
+
+{{/*
 All cluster scoped resources for Envoy Gateway RBAC.
 */}}
 {{- define "eg.rbac.cluster" -}}
@@ -33,7 +44,9 @@ apiGroups:
 - ""
 resources:
 - configmaps
+{{- if not (include "eg.watch.secretNamespaces" .) }}
 - secrets
+{{- end }}
 - services
 verbs:
 - get

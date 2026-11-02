@@ -296,6 +296,94 @@ func TestWatchesNamespaces(t *testing.T) {
 	}
 }
 
+func TestWatchSecretNamespaces(t *testing.T) {
+	tests := []struct {
+		name     string
+		eg       *EnvoyGateway
+		expected []string
+	}{
+		{
+			name:     "nil provider",
+			eg:       &EnvoyGateway{},
+			expected: nil,
+		},
+		{
+			name: "non-kubernetes provider",
+			eg: &EnvoyGateway{
+				EnvoyGatewaySpec: EnvoyGatewaySpec{
+					Provider: &EnvoyGatewayProvider{
+						Type: ProviderTypeCustom,
+						Custom: &EnvoyGatewayCustomProvider{
+							Resource: EnvoyGatewayResourceProvider{
+								Type: ResourceProviderTypeFile,
+							},
+						},
+					},
+				},
+			},
+			expected: nil,
+		},
+		{
+			name: "kubernetes provider with nil watch",
+			eg: &EnvoyGateway{
+				EnvoyGatewaySpec: EnvoyGatewaySpec{
+					Provider: &EnvoyGatewayProvider{
+						Type:       ProviderTypeKubernetes,
+						Kubernetes: &EnvoyGatewayKubernetesProvider{},
+					},
+				},
+			},
+			expected: nil,
+		},
+		{
+			name: "kubernetes provider with secret namespaces",
+			eg: &EnvoyGateway{
+				EnvoyGatewaySpec: EnvoyGatewaySpec{
+					Provider: &EnvoyGatewayProvider{
+						Type: ProviderTypeKubernetes,
+						Kubernetes: &EnvoyGatewayKubernetesProvider{
+							EnvoyGatewayKubernetesConfiguration: EnvoyGatewayKubernetesConfiguration{
+								Watch: &KubernetesWatchMode{
+									SecretNamespaces: []string{"gateways", "ns-a"},
+								},
+							},
+						},
+					},
+				},
+			},
+			expected: []string{"gateways", "ns-a"},
+		},
+		{
+			name: "custom kubernetes resource provider with secret namespaces",
+			eg: &EnvoyGateway{
+				EnvoyGatewaySpec: EnvoyGatewaySpec{
+					Provider: &EnvoyGatewayProvider{
+						Type: ProviderTypeCustom,
+						Custom: &EnvoyGatewayCustomProvider{
+							Resource: EnvoyGatewayResourceProvider{
+								Type: ResourceProviderTypeKubernetes,
+								Kubernetes: &EnvoyGatewayKubernetesCustomProvider{
+									EnvoyGatewayKubernetesConfiguration: EnvoyGatewayKubernetesConfiguration{
+										Watch: &KubernetesWatchMode{
+											SecretNamespaces: []string{"gateways"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expected: []string{"gateways"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.eg.WatchSecretNamespaces())
+		})
+	}
+}
+
 func TestGetKubernetesConfiguration(t *testing.T) {
 	tests := []struct {
 		name     string
